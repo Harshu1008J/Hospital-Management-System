@@ -147,7 +147,7 @@ function Dashboard({ patients, appointmentsToday, setModal, setSection }) {
                 <div className="time">{item.time}</div>
                 <div className="person-dot">{item.patient.split(' ').map((n) => n[0]).join('')}</div>
                 <div className="appointment-person"><strong>{item.patient}</strong><span>{item.department}</span></div>
-                <span className={`status ${item.status.toLowerLowerCase()}`}>{item.status}</span>
+                <span className={`status ${item.status.toLowerCase()}`}>{item.status}</span>
                 <button className="more">⋯</button>
               </div>
             ))}
