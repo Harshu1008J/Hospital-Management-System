@@ -14,30 +14,20 @@ const icons = {
   add: '+'
 }
 
-const seedPatients = [
-  { id: 1, name: 'Robert Fox', age: 42, gender: 'Male', phone: '(555) 245-1098', department: 'Cardiology', status: 'Admitted' },
-  { id: 2, name: 'Esther Howard', age: 36, gender: 'Female', phone: '(555) 341-8820', department: 'Neurology', status: 'Outpatient' },
-  { id: 3, name: 'Dianne Russell', age: 29, gender: 'Female', phone: '(555) 882-4431', department: 'Dermatology', status: 'Outpatient' },
-  { id: 4, name: 'Cody Fisher', age: 51, gender: 'Male', phone: '(555) 718-3009', department: 'Orthopedics', status: 'Admitted' },
-  { id: 5, name: 'Leslie Alexander', age: 34, gender: 'Female', phone: '(555) 624-1672', department: 'Cardiology', status: 'Outpatient' }
-]
+const accountStorageKey = 'medicore-local-accounts'
+const sessionStorageKey = 'medicore-local-session'
 
-const seedAppointments = [
-  { id: 1, patient: 'Robert Fox', doctor: 'Dr. Sarah Wilson', department: 'Cardiology', date: '2026-12-08', time: '09:30 AM', status: 'Confirmed' },
-  { id: 2, patient: 'Esther Howard', doctor: 'Dr. James Brown', department: 'Neurology', date: '2026-12-08', time: '10:15 AM', status: 'Pending' },
-  { id: 3, patient: 'Dianne Russell', doctor: 'Dr. Emily Davis', department: 'Dermatology', date: '2026-12-08', time: '11:00 AM', status: 'Completed' },
-  { id: 4, patient: 'Cody Fisher', doctor: 'Dr. Michael Lee', department: 'Orthopedics', date: '2026-12-08', time: '02:30 PM', status: 'Confirmed' }
-]
+function readStoredValue(key, fallback) {
+  try {
+    const stored = localStorage.getItem(key)
+    return stored ? JSON.parse(stored) : fallback
+  } catch {
+    return fallback
+  }
+}
 
 function useLocalStorage(key, initialValue) {
-  const [value, setValue] = useState(() => {
-    try {
-      const stored = localStorage.getItem(key)
-      return stored ? JSON.parse(stored) : initialValue
-    } catch {
-      return initialValue
-    }
-  })
+  const [value, setValue] = useState(() => readStoredValue(key, initialValue))
 
   useEffect(() => {
     localStorage.setItem(key, JSON.stringify(value))
@@ -46,20 +36,171 @@ function useLocalStorage(key, initialValue) {
   return [value, setValue]
 }
 
+function getLocalDateString(date = new Date()) {
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function getInitials(name) {
+  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+}
+
+function accountDataKey(email, collection) {
+  return `medicore-${encodeURIComponent(email)}-${collection}`
+}
+
+async function hashPassword(password, salt) {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error('Password protection requires a secure browser context. Open this site on localhost or HTTPS.')
+  }
+  const bytes = new TextEncoder().encode(`${salt}:${password}`)
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return hash
+}
+
 function App() {
+  const [user, setUser] = useState(() => readStoredValue(sessionStorageKey, null))
+
+  const authenticate = (profile) => {
+    localStorage.setItem(sessionStorageKey, JSON.stringify(profile))
+    setUser(profile)
+  }
+
+  const signOut = () => {
+    localStorage.removeItem(sessionStorageKey)
+    setUser(null)
+  }
+
+  if (!user) {
+    return <AuthPage onAuthenticated={authenticate} />
+  }
+
+  return <Workspace key={user.email} user={user} onSignOut={signOut} />
+}
+
+function AuthPage({ onAuthenticated }) {
+  const [mode, setMode] = useState('login')
+  const [form, setForm] = useState({ name: '', email: '', password: '', confirmPassword: '' })
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const changeMode = (nextMode) => {
+    setMode(nextMode)
+    setError('')
+  }
+
+  const submit = async (event) => {
+    event.preventDefault()
+    setError('')
+    setBusy(true)
+
+    try {
+      const email = form.email.trim().toLowerCase()
+      const accounts = readStoredValue(accountStorageKey, [])
+
+      if (mode === 'signup') {
+        if (form.password.length < 8) {
+          setError('Use a password with at least 8 characters.')
+          return
+        }
+        if (form.password !== form.confirmPassword) {
+          setError('The passwords do not match.')
+          return
+        }
+        if (accounts.some((account) => account.email === email)) {
+          setError('An account with this email already exists. Please sign in instead.')
+          return
+        }
+
+        const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+        const passwordHash = await hashPassword(form.password, salt)
+        const name = form.name.trim()
+        const profile = { name, email }
+        localStorage.setItem(accountStorageKey, JSON.stringify([...accounts, { ...profile, salt, passwordHash }]))
+        onAuthenticated(profile)
+        return
+      }
+
+      const account = accounts.find((item) => item.email === email)
+      if (!account || await hashPassword(form.password, account.salt) !== account.passwordHash) {
+        setError('Email or password is incorrect.')
+        return
+      }
+      onAuthenticated({ name: account.name, email: account.email })
+    } catch (storageError) {
+      setError(storageError instanceof Error ? storageError.message : 'Unable to save account data in this browser.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <main className="auth-page">
+      <section className="auth-showcase">
+        <div className="auth-brand"><span className="brand-mark">+</span><span>MediCore</span></div>
+        <div className="showcase-copy">
+          <span className="eyebrow">HOSPITAL WORKSPACE</span>
+          <h1>Care operations,<br />all in one place.</h1>
+          <p>Organize patient details and appointments in a simple workspace that stays in your browser.</p>
+        </div>
+        <div className="showcase-footer"><span className="showcase-check">✓</span> Your demo records stay on this device.</div>
+      </section>
+
+      <section className="auth-form-side">
+        <div className="auth-card">
+          <span className="auth-kicker">{mode === 'login' ? 'WELCOME BACK' : 'GET STARTED'}</span>
+          <h2>{mode === 'login' ? 'Sign in to MediCore' : 'Create your account'}</h2>
+          <p className="auth-description">{mode === 'login' ? 'Enter your details to access your workspace.' : 'Set up a local account to start managing your records.'}</p>
+
+          <form onSubmit={submit}>
+            {mode === 'signup' && (
+              <label className="auth-label">Full name
+                <input autoComplete="name" required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Your name" />
+              </label>
+            )}
+            <label className="auth-label">Email address
+              <input autoComplete="email" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="you@example.com" />
+            </label>
+            <label className="auth-label">Password
+              <input autoComplete={mode === 'login' ? 'current-password' : 'new-password'} type="password" minLength={mode === 'signup' ? 8 : undefined} required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} placeholder={mode === 'signup' ? 'At least 8 characters' : 'Enter your password'} />
+            </label>
+            {mode === 'signup' && (
+              <label className="auth-label">Confirm password
+                <input autoComplete="new-password" type="password" minLength={8} required value={form.confirmPassword} onChange={(event) => setForm({ ...form, confirmPassword: event.target.value })} placeholder="Enter your password again" />
+              </label>
+            )}
+            {error && <p className="auth-error" role="alert">{error}</p>}
+            <button className="primary-button auth-submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button>
+          </form>
+
+          <p className="auth-switch">
+            {mode === 'login' ? "Don't have an account?" : 'Already have an account?'}
+            <button onClick={() => changeMode(mode === 'login' ? 'signup' : 'login')}>{mode === 'login' ? 'Sign up' : 'Sign in'}</button>
+          </p>
+          <p className="auth-notice">Local demo authentication only. Accounts and records are stored in this browser and are not protected by a server.</p>
+        </div>
+      </section>
+    </main>
+  )
+}
+
+function Workspace({ user, onSignOut }) {
   const [section, setSection] = useState('Dashboard')
-  const [patients, setPatients] = useLocalStorage('medicore-patients', seedPatients)
-  const [appointments, setAppointments] = useLocalStorage('medicore-appointments', seedAppointments)
+  const [patients, setPatients] = useLocalStorage(accountDataKey(user.email, 'patients'), [])
+  const [appointments, setAppointments] = useLocalStorage(accountDataKey(user.email, 'appointments'), [])
   const [query, setQuery] = useState('')
   const [modal, setModal] = useState(null)
+  const today = getLocalDateString()
+  const appointmentsToday = appointments.filter((item) => item.date === today)
 
   const nav = [
     ['Dashboard', 'grid'], ['Appointments', 'calendar'], ['Patients', 'patients'],
     ['Doctors', 'doctors'], ['Departments', 'departments'], ['Billing', 'billing'],
     ['Reports', 'reports'], ['Settings', 'settings']
   ]
-
-  const appointmentsToday = appointments.filter((item) => item.date === '2026-12-08')
 
   return (
     <div className="app-shell">
@@ -73,44 +214,39 @@ function App() {
           ))}
         </nav>
         <div className="support-card">
-          <strong>Need help?</strong>
-          <span>Contact support</span>
-          <button>Get support</button>
+          <strong>Local demo</strong>
+          <span>Your data stays in this browser.</span>
         </div>
         <div className="profile-mini">
-          <div className="avatar">AM</div>
-          <div><strong>Alex Morgan</strong><span>Administrator</span></div>
-          <button aria-label="Profile menu">⋮</button>
+          <div className="avatar">{getInitials(user.name)}</div>
+          <div><strong>{user.name}</strong><span>{user.email}</span></div>
+          <button aria-label="Sign out" title="Sign out" onClick={onSignOut}>↪</button>
         </div>
       </aside>
 
       <main className="main">
         <header className="topbar">
-          <div className="search-box"><span>{icons.search}</span><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search anything..." /></div>
-          <div className="top-actions"><button className="icon-button" aria-label="Notifications">{icons.bell}<i /></button><div className="top-avatar">AM</div></div>
+          <div className="search-box"><span>{icons.search}</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search patients and appointments..." /></div>
+          <div className="top-actions">
+            <button className="text-button sign-out-button" onClick={onSignOut}>Sign out</button>
+            <div className="top-avatar">{getInitials(user.name)}</div>
+          </div>
         </header>
 
         <div className="content">
-          {section === 'Dashboard' && (
-            <Dashboard
-              patients={patients}
-              appointmentsToday={appointmentsToday}
-              setModal={setModal}
-              setSection={setSection}
-            />
-          )}
+          {section === 'Dashboard' && <Dashboard user={user} patients={patients} appointments={appointments} appointmentsToday={appointmentsToday} setModal={setModal} setSection={setSection} />}
           {section === 'Appointments' && <Appointments appointments={appointments} setAppointments={setAppointments} setModal={setModal} query={query} />}
           {section === 'Patients' && <Patients patients={patients} setPatients={setPatients} setModal={setModal} query={query} />}
-          {section === 'Doctors' && <Doctors />}
-          {section === 'Departments' && <Departments />}
+          {section === 'Doctors' && <Doctors appointments={appointments} />}
+          {section === 'Departments' && <Departments appointments={appointments} patients={patients} />}
           {section === 'Billing' && <Billing />}
-          {section === 'Reports' && <Reports />}
-          {section === 'Settings' && <Settings />}
+          {section === 'Reports' && <Reports appointments={appointments} patients={patients} />}
+          {section === 'Settings' && <Settings user={user} />}
         </div>
       </main>
 
-      {modal === 'patient' && <PatientModal onClose={() => setModal(null)} onSave={(patient) => { setPatients((items) => [...items, { ...patient, id: Date.now() }]); setModal(null) }} />}
-      {modal === 'appointment' && <AppointmentModal onClose={() => setModal(null)} onSave={(appointment) => { setAppointments((items) => [...items, { ...appointment, id: Date.now() }]); setModal(null) }} />}
+      {modal === 'patient' && <PatientModal onClose={() => setModal(null)} onSave={(patient) => { setPatients((items) => [...items, { ...patient, id: crypto.randomUUID() }]); setModal(null) }} />}
+      {modal === 'appointment' && <AppointmentModal onClose={() => setModal(null)} onSave={(appointment) => { setAppointments((items) => [...items, { ...appointment, id: crypto.randomUUID() }]); setModal(null) }} />}
     </div>
   )
 }
@@ -119,21 +255,34 @@ function PageHeading({ title, subtitle, action }) {
   return <div className="page-heading"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{action}</div>
 }
 
-function Dashboard({ patients, appointmentsToday, setModal, setSection }) {
+function Dashboard({ user, patients, appointments, appointmentsToday, setModal, setSection }) {
+  const uniqueDoctors = new Set(appointments.map((item) => item.doctor.trim().toLowerCase()).filter(Boolean)).size
+  const uniqueDepartments = new Set([...patients, ...appointments].map((item) => item.department.trim().toLowerCase()).filter(Boolean)).size
   const statCards = [
-    ['Total patients', '2,458', '+12.5%', 'patients'],
-    ['Appointments', '186', '+8.2%', 'calendar'],
-    ['Available doctors', '42', '+3.1%', 'doctors'],
-    ['Revenue', '$48,620', '+15.4%', 'billing']
+    ['Patients', patients.length, 'patients'],
+    ["Today's appointments", appointmentsToday.length, 'calendar'],
+    ['Doctors with appointments', uniqueDoctors, 'doctors'],
+    ['Departments in use', uniqueDepartments, 'departments']
   ]
+  const weekStart = new Date()
+  weekStart.setHours(0, 0, 0, 0)
+  weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7))
+  const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+  const weeklyCounts = weekdays.map((_, dayIndex) => {
+    const day = new Date(weekStart)
+    day.setDate(weekStart.getDate() + dayIndex)
+    const date = getLocalDateString(day)
+    return appointments.filter((item) => item.date === date).length
+  })
+  const maxWeeklyCount = Math.max(...weeklyCounts, 1)
 
   return (
     <>
-      <PageHeading title="Good morning, Alex" subtitle="Here's what's happening in your hospital today." action={<button className="primary-button" onClick={() => setModal('appointment')}><span>{icons.add}</span> New appointment</button>} />
+      <PageHeading title={`Welcome, ${user.name.split(/\s+/)[0]}`} subtitle="Your workspace updates as you add patients and appointments." action={<button className="primary-button" onClick={() => setModal('appointment')}><span>{icons.add}</span> New appointment</button>} />
       <div className="stats-grid">
-        {statCards.map(([label, value, trend, icon]) => (
+        {statCards.map(([label, value, icon]) => (
           <div className="stat-card" key={label}>
-            <div className="stat-top"><span className={`stat-icon ${icon}`}>{icons[icon]}</span><span className="trend">{trend}</span></div>
+            <div className="stat-top"><span className={`stat-icon ${icon}`}>{icons[icon]}</span></div>
             <strong>{value}</strong><p>{label}</p>
           </div>
         ))}
@@ -142,112 +291,211 @@ function Dashboard({ patients, appointmentsToday, setModal, setSection }) {
         <section className="panel appointments-panel">
           <div className="panel-heading"><div><h2>Today's appointments</h2><p>{appointmentsToday.length} appointments scheduled</p></div><button onClick={() => setSection('Appointments')}>View all</button></div>
           <div className="appointment-list">
+            {appointmentsToday.length === 0 && <p className="empty-message">No appointments today. Add an appointment to see it here.</p>}
             {appointmentsToday.map((item) => (
               <div className="appointment-row" key={item.id}>
-                <div className="time">{item.time}</div>
-                <div className="person-dot">{item.patient.split(' ').map((n) => n[0]).join('')}</div>
+                <div className="time">{formatTime(item.time)}</div>
+                <div className="person-dot">{getInitials(item.patient)}</div>
                 <div className="appointment-person"><strong>{item.patient}</strong><span>{item.department}</span></div>
                 <span className={`status ${item.status.toLowerCase()}`}>{item.status}</span>
-                <button className="more">⋯</button>
+                <button className="more" aria-label={`Remove ${item.patient} appointment`} onClick={() => setSection('Appointments')}>⋯</button>
               </div>
             ))}
           </div>
         </section>
         <section className="panel activity-panel">
-          <div className="panel-heading"><div><h2>Patient overview</h2><p>Weekly admissions</p></div><select aria-label="Chart period"><option>This week</option><option>Last week</option></select></div>
+          <div className="panel-heading"><div><h2>Appointments this week</h2><p>Based on your saved appointments</p></div></div>
           <div className="chart">
-            {[58, 72, 48, 82, 68, 92, 76].map((height, i) => (
-              <div className="bar-wrap" key={i}><div className="bar" style={{ height: `${height}%` }} /><span>{['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]}</span></div>
+            {weeklyCounts.map((count, index) => (
+              <div className="bar-wrap" key={weekdays[index]}>
+                <div className="bar" title={`${count} appointments`} style={{ height: count ? `${Math.max(8, (count / maxWeeklyCount) * 100)}%` : '0%' }} />
+                <span>{weekdays[index]}</span>
+              </div>
             ))}
           </div>
         </section>
       </div>
       <section className="panel">
-        <div className="panel-heading"><div><h2>Recent patients</h2><p>Recently registered patients</p></div><button onClick={() => setSection('Patients')}>View all</button></div>
-        <Table columns={['Patient', 'Age', 'Gender', 'Department', 'Status']} rows={patients.slice(0, 5).map((p) => [<PatientName key={p.id} patient={p} />, p.age, p.gender, p.department, <span className={`status ${p.status.toLowerCase()}`} key={p.id}>{p.status}</span>])} />
+        <div className="panel-heading"><div><h2>Recent patients</h2><p>Patients you have entered</p></div><button onClick={() => setSection('Patients')}>View all</button></div>
+        <Table columns={['Patient', 'Age', 'Gender', 'Department', 'Status']} rows={patients.slice(0, 5).map((patient) => [<PatientName key={patient.id} patient={patient} />, patient.age, patient.gender, patient.department, <span className={`status ${patient.status.toLowerCase()}`} key={patient.id}>{patient.status}</span>])} />
       </section>
     </>
   )
 }
 
+function formatTime(time) {
+  if (!time) return ''
+  const [hours, minutes] = time.split(':').map(Number)
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return time
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(2000, 0, 1, hours, minutes))
+}
+
 function Table({ columns, rows }) {
-  return <div className="table-wrap"><table><thead><tr>{columns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>)}</tbody></table></div>
+  return <div className="table-wrap"><table><thead><tr>{columns.map((column) => <th key={column}>{column}</th>)}</tr></thead><tbody>
+    {rows.length ? rows.map((row, index) => <tr key={index}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>) : <tr><td className="empty-table" colSpan={columns.length}>No records yet. Add information to see it here.</td></tr>}
+  </tbody></table></div>
 }
 
 function PatientName({ patient }) {
-  return <div className="patient-name"><div className="person-dot">{patient.name.split(' ').map((n) => n[0]).join('')}</div><strong>{patient.name}</strong></div>
+  return <div className="patient-name"><div className="person-dot">{getInitials(patient.name)}</div><strong>{patient.name}</strong></div>
 }
 
 function Appointments({ appointments, setAppointments, setModal, query }) {
-  const filtered = appointments.filter((a) => `${a.patient} ${a.doctor} ${a.department}`.toLowerCase().includes(query.toLowerCase()))
+  const filtered = appointments.filter((appointment) => `${appointment.patient} ${appointment.doctor} ${appointment.department}`.toLowerCase().includes(query.toLowerCase()))
   const updateStatus = (id, status) => setAppointments((items) => items.map((item) => item.id === id ? { ...item, status } : item))
   return <>
     <PageHeading title="Appointments" subtitle="Schedule and manage patient visits." action={<button className="primary-button" onClick={() => setModal('appointment')}><span>{icons.add}</span> New appointment</button>} />
     <section className="panel">
-      <Table columns={['Patient', 'Doctor', 'Department', 'Date', 'Time', 'Status', '']} rows={filtered.map((a) => [
-        a.patient, a.doctor, a.department, a.date, a.time,
-        <select className={`status-select ${a.status.toLowerCase()}`} value={a.status} onChange={(e) => updateStatus(a.id, e.target.value)} key={a.id}>{['Pending','Confirmed','Completed','Cancelled'].map((status) => <option key={status}>{status}</option>)}</select>,
-        <button className="more" key={a.id} onClick={() => setAppointments((items) => items.filter((item) => item.id !== a.id))}>×</button>
+      <Table columns={['Patient', 'Doctor', 'Department', 'Date', 'Time', 'Status', '']} rows={filtered.map((appointment) => [
+        appointment.patient, appointment.doctor, appointment.department, appointment.date, formatTime(appointment.time),
+        <select className={`status-select ${appointment.status.toLowerCase()}`} value={appointment.status} onChange={(event) => updateStatus(appointment.id, event.target.value)} key={appointment.id}>{['Pending', 'Confirmed', 'Completed', 'Cancelled'].map((status) => <option key={status}>{status}</option>)}</select>,
+        <button className="more" aria-label={`Delete ${appointment.patient} appointment`} key={appointment.id} onClick={() => setAppointments((items) => items.filter((item) => item.id !== appointment.id))}>×</button>
       ])} />
     </section>
   </>
 }
 
 function Patients({ patients, setPatients, setModal, query }) {
-  const filtered = patients.filter((p) => `${p.name} ${p.department} ${p.phone}`.toLowerCase().includes(query.toLowerCase()))
+  const filtered = patients.filter((patient) => `${patient.name} ${patient.department} ${patient.phone}`.toLowerCase().includes(query.toLowerCase()))
   return <>
     <PageHeading title="Patients" subtitle="Manage patient records and registrations." action={<button className="primary-button" onClick={() => setModal('patient')}><span>{icons.add}</span> Add patient</button>} />
     <section className="panel">
-      <Table columns={['Patient', 'Age', 'Gender', 'Phone', 'Department', 'Status', '']} rows={filtered.map((p) => [
-        <PatientName key={p.id} patient={p} />, p.age, p.gender, p.phone, p.department,
-        <span className={`status ${p.status.toLowerCase()}`} key={p.id}>{p.status}</span>,
-        <button className="more" key={p.id} onClick={() => setPatients((items) => items.filter((item) => item.id !== p.id))}>×</button>
+      <Table columns={['Patient', 'Age', 'Gender', 'Phone', 'Department', 'Status', '']} rows={filtered.map((patient) => [
+        <PatientName key={patient.id} patient={patient} />, patient.age, patient.gender, patient.phone, patient.department,
+        <span className={`status ${patient.status.toLowerCase()}`} key={patient.id}>{patient.status}</span>,
+        <button className="more" aria-label={`Delete ${patient.name}`} key={patient.id} onClick={() => setPatients((items) => items.filter((item) => item.id !== patient.id))}>×</button>
       ])} />
     </section>
   </>
 }
 
-function Doctors() {
-  const doctors = [
-    ['Sarah Wilson', 'Cardiology', '4.9', 'Available'],
-    ['James Brown', 'Neurology', '4.8', 'Available'],
-    ['Emily Davis', 'Dermatology', '4.7', 'On leave'],
-    ['Michael Lee', 'Orthopedics', '4.9', 'Available']
-  ]
-  return <><PageHeading title="Doctors" subtitle="View hospital specialists and availability." /><div className="doctor-grid">{doctors.map(([name, dept, rating, status]) => <div className="doctor-card" key={name}><div className="doctor-avatar">{name.split(' ').map((n) => n[0]).join('')}</div><strong>Dr. {name}</strong><span>{dept}</span><div><b>★ {rating}</b><em className={status === 'Available' ? 'status confirmed' : 'status pending'}>{status}</em></div></div>)}</div></>
+function Doctors({ appointments }) {
+  const doctors = new Map()
+  appointments.forEach((appointment) => {
+    const name = appointment.doctor.trim()
+    if (!name) return
+    const key = name.toLowerCase()
+    const existing = doctors.get(key) || { name, departments: new Set(), appointments: 0 }
+    if (appointment.department.trim()) existing.departments.add(appointment.department.trim())
+    existing.appointments += 1
+    doctors.set(key, existing)
+  })
+  const records = Array.from(doctors.values())
+  return <>
+    <PageHeading title="Doctors" subtitle="Doctor records are collected from appointments you enter." />
+    {records.length === 0 ? <EmptyState message="No doctors to show yet. Enter a doctor when creating an appointment." /> : <div className="doctor-grid">{records.map((doctor) => <div className="doctor-card" key={doctor.name}><div className="doctor-avatar">{getInitials(doctor.name)}</div><strong>{doctor.name}</strong><span>{Array.from(doctor.departments).join(', ') || 'No department entered'}</span><div><b>{doctor.appointments} {doctor.appointments === 1 ? 'appointment' : 'appointments'}</b></div></div>)}</div>}
+  </>
 }
 
-function Departments() {
-  const departments = [['Cardiology','24 doctors','186 patients'],['Neurology','18 doctors','142 patients'],['Orthopedics','21 doctors','168 patients'],['Dermatology','12 doctors','96 patients'],['Pediatrics','16 doctors','214 patients'],['Emergency','32 doctors','388 patients']]
-  return <><PageHeading title="Departments" subtitle="Hospital departments and capacity." /><div className="department-grid">{departments.map(([name, doctors, patients]) => <div className="department-card" key={name}><div className="department-icon">{icons.departments}</div><strong>{name}</strong><span>{doctors}</span><p>{patients}</p></div>)}</div></>
+function Departments({ appointments, patients }) {
+  const departments = new Map()
+  ;[...patients, ...appointments].forEach((record) => {
+    const name = record.department.trim()
+    if (!name) return
+    const key = name.toLowerCase()
+    const department = departments.get(key) || { name, patients: 0, appointments: 0 }
+    if ('age' in record) department.patients += 1
+    if ('doctor' in record) department.appointments += 1
+    departments.set(key, department)
+  })
+  const records = Array.from(departments.values())
+  return <>
+    <PageHeading title="Departments" subtitle="Departments are based on patient and appointment records." />
+    {records.length === 0 ? <EmptyState message="No departments to show yet. Enter a department when adding a patient or appointment." /> : <div className="department-grid">{records.map((department) => <div className="department-card" key={department.name}><div className="department-icon">{icons.departments}</div><strong>{department.name}</strong><span>{department.patients} {department.patients === 1 ? 'patient' : 'patients'}</span><p>{department.appointments} {department.appointments === 1 ? 'appointment' : 'appointments'}</p></div>)}</div>}
+  </>
 }
 
 function Billing() {
-  return <><PageHeading title="Billing" subtitle="Overview of invoices and payments." /><div className="stats-grid"><div className="stat-card"><div className="stat-top"><span className="stat-icon billing">$</span><span className="trend">+15.4%</span></div><strong>$48,620</strong><p>Total revenue</p></div><div className="stat-card"><div className="stat-top"><span className="stat-icon billing">✓</span><span className="trend">+9.1%</span></div><strong>$39,840</strong><p>Paid invoices</p></div><div className="stat-card"><div className="stat-top"><span className="stat-icon billing">!</span><span className="trend">-2.3%</span></div><strong>$8,780</strong><p>Outstanding</p></div></div><section className="panel"><Table columns={['Invoice','Patient','Amount','Status']} rows={[['INV-1048','Robert Fox','$2,450','Paid'],['INV-1049','Esther Howard','$680','Pending'],['INV-1050','Cody Fisher','$1,920','Paid']].map((r) => r.map((c, i) => i === 3 ? <span className={`status ${c.toLowerCase()}`} key={c}>{c}</span> : c))} /></section></>
+  return <>
+    <PageHeading title="Billing" subtitle="Billing summaries appear here when billing records are available." />
+    <EmptyState message="No billing records have been entered. This local demo does not include billing entry yet." />
+  </>
 }
 
-function Reports() {
-  return <><PageHeading title="Reports" subtitle="Monitor hospital performance and trends." /><div className="dashboard-grid"><section className="panel activity-panel"><div className="panel-heading"><div><h2>Monthly admissions</h2><p>Patient volume</p></div></div><div className="chart">{[45,62,54,78,68,88,72,94,84,97,89,108].map((height, i) => <div className="bar-wrap" key={i}><div className="bar" style={{ height: `${Math.min(height,100)/1.2}%` }} /></div>)}</div></section><section className="panel"><div className="panel-heading"><div><h2>Department load</h2></div></div>{['Emergency','Cardiology','Pediatrics','Neurology'].map((name,i) => <div className="progress-row" key={name}><span>{name}</span><div><i style={{width:[82,68,61,47][i]+'%'}} /></div><b>{[82,68,61,47][i]}%</b></div>)}</section></div></>
+function Reports({ appointments, patients }) {
+  const departments = new Map()
+  patients.forEach((patient) => {
+    const name = patient.department.trim()
+    if (!name) return
+    const key = name.toLowerCase()
+    const entry = departments.get(key) || { name, patients: 0 }
+    entry.patients += 1
+    departments.set(key, entry)
+  })
+  const records = Array.from(departments.values()).sort((a, b) => b.patients - a.patients)
+  const maxCount = Math.max(...records.map((department) => department.patients), 1)
+  return <>
+    <PageHeading title="Reports" subtitle="Summaries are calculated from the records you have entered." />
+    <div className="stats-grid report-stats">
+      <div className="stat-card"><div className="stat-top"><span className="stat-icon patients">{icons.patients}</span></div><strong>{patients.length}</strong><p>Patient records</p></div>
+      <div className="stat-card"><div className="stat-top"><span className="stat-icon calendar">{icons.calendar}</span></div><strong>{appointments.length}</strong><p>Appointment records</p></div>
+      <div className="stat-card"><div className="stat-top"><span className="stat-icon departments">{icons.departments}</span></div><strong>{records.length}</strong><p>Departments with patients</p></div>
+    </div>
+    <section className="panel">
+      <div className="panel-heading"><div><h2>Patients by department</h2><p>Calculated from your patient records</p></div></div>
+      {records.length === 0 ? <p className="empty-message">No patient records available for reporting.</p> : records.map((department) => <div className="progress-row" key={department.name}><span>{department.name}</span><div><i style={{ width: `${(department.patients / maxCount) * 100}%` }} /></div><b>{department.patients}</b></div>)}
+    </section>
+  </>
 }
 
-function Settings() {
-  return <><PageHeading title="Settings" subtitle="Manage your hospital workspace." /><section className="panel settings-panel"><h2>Hospital profile</h2><div className="form-grid"><label>Hospital name<input defaultValue="MediCore General Hospital" /></label><label>Email<input defaultValue="admin@medicore.health" /></label><label>Phone<input defaultValue="+1 (555) 014-2048" /></label><label>Timezone<select defaultValue="Eastern Time"><option>Eastern Time</option><option>Central Time</option><option>Pacific Time</option></select></label></div><button className="primary-button">Save changes</button></section></>
+function Settings({ user }) {
+  return <>
+    <PageHeading title="Settings" subtitle="Review your local demo account." />
+    <section className="panel settings-panel">
+      <h2>Account</h2>
+      <div className="form-grid">
+        <label>Name<input readOnly value={user.name} /></label>
+        <label>Email<input readOnly value={user.email} /></label>
+      </div>
+      <p className="settings-note">Your account and records are stored in this browser only. Clearing this browser's site data will remove them.</p>
+    </section>
+  </>
+}
+
+function EmptyState({ message }) {
+  return <section className="panel empty-state"><span className="empty-state-icon">▤</span><p>{message}</p></section>
 }
 
 function Modal({ title, onClose, children }) {
-  return <div className="modal-backdrop" onMouseDown={onClose}><div className="modal" onMouseDown={(e) => e.stopPropagation()}><div className="modal-heading"><h2>{title}</h2><button onClick={onClose}>×</button></div>{children}</div></div>
+  return <div className="modal-backdrop" onMouseDown={onClose}><div className="modal" onMouseDown={(event) => event.stopPropagation()}><div className="modal-heading"><h2>{title}</h2><button onClick={onClose} aria-label="Close dialog">×</button></div>{children}</div></div>
 }
 
 function PatientModal({ onClose, onSave }) {
-  const [form, setForm] = useState({ name: '', age: '', gender: 'Male', phone: '', department: 'Cardiology', status: 'Outpatient' })
-  const submit = (e) => { e.preventDefault(); onSave({ ...form, age: Number(form.age) }) }
-  return <Modal title="Add new patient" onClose={onClose}><form className="form-grid" onSubmit={submit}><label>Full name<input required value={form.name} onChange={(e) => setForm({...form, name:e.target.value})} /></label><label>Age<input required type="number" value={form.age} onChange={(e) => setForm({...form, age:e.target.value})} /></label><label>Gender<select value={form.gender} onChange={(e) => setForm({...form, gender:e.target.value})}><option>Male</option><option>Female</option></select></label><label>Phone<input required value={form.phone} onChange={(e) => setForm({...form, phone:e.target.value})} /></label><label>Department<select value={form.department} onChange={(e) => setForm({...form, department:e.target.value})}>{['Cardiology','Neurology','Dermatology','Orthopedics','Pediatrics'].map(d => <option key={d}>{d}</option>)}</select></label><label>Status<select value={form.status} onChange={(e) => setForm({...form, status:e.target.value})}><option>Outpatient</option><option>Admitted</option></select></label><div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button">Add patient</button></div></form></Modal>
+  const [form, setForm] = useState({ name: '', age: '', gender: '', phone: '', department: '', status: 'Outpatient' })
+  const submit = (event) => {
+    event.preventDefault()
+    onSave({ ...form, name: form.name.trim(), department: form.department.trim(), age: Number(form.age) })
+  }
+  return <Modal title="Add new patient" onClose={onClose}>
+    <form className="form-grid" onSubmit={submit}>
+      <label>Full name<input required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+      <label>Age<input required type="number" min="0" max="130" value={form.age} onChange={(event) => setForm({ ...form, age: event.target.value })} /></label>
+      <label>Gender<select required value={form.gender} onChange={(event) => setForm({ ...form, gender: event.target.value })}><option value="" disabled>Choose gender</option><option>Female</option><option>Male</option><option>Other</option><option>Prefer not to say</option></select></label>
+      <label>Phone<input required type="tel" value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
+      <label>Department<input required value={form.department} onChange={(event) => setForm({ ...form, department: event.target.value })} placeholder="Enter a department" /></label>
+      <label>Status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option>Outpatient</option><option>Admitted</option></select></label>
+      <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button">Add patient</button></div>
+    </form>
+  </Modal>
 }
 
 function AppointmentModal({ onClose, onSave }) {
-  const [form, setForm] = useState({ patient: '', doctor: 'Dr. Sarah Wilson', department: 'Cardiology', date: '2026-12-08', time: '09:30', status: 'Confirmed' })
-  const submit = (e) => { e.preventDefault(); onSave(form) }
-  return <Modal title="New appointment" onClose={onClose}><form className="form-grid" onSubmit={submit}><label>Patient name<input required value={form.patient} onChange={(e) => setForm({...form, patient:e.target.value})} /></label><label>Doctor<select value={form.doctor} onChange={(e) => setForm({...form, doctor:e.target.value})}><option>Dr. Sarah Wilson</option><option>Dr. James Brown</option><option>Dr. Emily Davis</option><option>Dr. Michael Lee</option></select></label><label>Department<select value={form.department} onChange={(e) => setForm({...form, department:e.target.value})}>{['Cardiology','Neurology','Dermatology','Orthopedics'].map(d => <option key={d}>{d}</option>)}</select></label><label>Date<input required type="date" value={form.date} onChange={(e) => setForm({...form, date:e.target.value})} /></label><label>Time<input required type="time" value={form.time} onChange={(e) => setForm({...form, time:e.target.value})} /></label><label>Status<select value={form.status} onChange={(e) => setForm({...form, status:e.target.value})}><option>Confirmed</option><option>Pending</option><option>Completed</option></select></label><div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button">Create appointment</button></div></form></Modal>
+  const [form, setForm] = useState({ patient: '', doctor: '', department: '', date: getLocalDateString(), time: '', status: 'Pending' })
+  const submit = (event) => {
+    event.preventDefault()
+    onSave({ ...form, patient: form.patient.trim(), doctor: form.doctor.trim(), department: form.department.trim() })
+  }
+  return <Modal title="New appointment" onClose={onClose}>
+    <form className="form-grid" onSubmit={submit}>
+      <label>Patient name<input required value={form.patient} onChange={(event) => setForm({ ...form, patient: event.target.value })} /></label>
+      <label>Doctor<input required value={form.doctor} onChange={(event) => setForm({ ...form, doctor: event.target.value })} placeholder="Enter doctor's name" /></label>
+      <label>Department<input required value={form.department} onChange={(event) => setForm({ ...form, department: event.target.value })} placeholder="Enter a department" /></label>
+      <label>Date<input required type="date" value={form.date} onChange={(event) => setForm({ ...form, date: event.target.value })} /></label>
+      <label>Time<input required type="time" value={form.time} onChange={(event) => setForm({ ...form, time: event.target.value })} /></label>
+      <label>Status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option>Pending</option><option>Confirmed</option><option>Completed</option><option>Cancelled</option></select></label>
+      <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button">Create appointment</button></div>
+    </form>
+  </Modal>
 }
 
 export default App
